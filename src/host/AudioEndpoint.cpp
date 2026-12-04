@@ -105,7 +105,13 @@ AudioSubmitResult AudioPipeline::submit_pcm(std::span<const float> samples, bool
 
 bool AudioPipeline::submit_encoded(net::protocol::AudioPacket packet) {
     std::lock_guard lock(mutex_);
-    if (stopping_ || decode_queue_.size() >= max_queued_audio_packets) return false;
+    if (stopping_) return false;
+    if (decode_queue_.size() >= max_queued_audio_packets) {
+        decode_queue_.pop_front();
+        if (!decode_queue_.empty()) decode_queue_.front().discontinuity = true;
+        else packet.discontinuity = true;
+        spdlog::warn("Audio decode queue full; dropping oldest packet");
+    }
     decode_queue_.push_back(std::move(packet));
     wake_.notify_one();
     return true;
@@ -178,7 +184,7 @@ void AudioPipeline::run() {
                     std::lock_guard lock(mutex_);
                     if (decoded_.size() >= max_queued_audio_packets) {
                         decoded_.pop_front();
-                        spdlog::warn("Audio PCM queue full; dropping oldest packet");
+                        if (!notify_decoded_) spdlog::warn("Audio PCM queue full; dropping oldest packet");
                         if (!decoded_.empty()) decoded_.front().discontinuity = true;
                     }
                     decoded_.push_back(packet);

@@ -232,32 +232,66 @@ TEST_CASE("Audio decoder errors are explicit and stop the pipeline", "[audio]") 
     CHECK(notifications >= 1);
 }
 
-TEST_CASE("Audio submission queues reject overload instead of growing", "[audio]") {
+TEST_CASE("Audio submission queues bound latency and recover microphone overload", "[audio]") {
     std::promise<void> entered;
     std::promise<void> resume;
     auto entered_future = entered.get_future();
     const auto resume_future = resume.get_future().share();
     std::atomic<bool> first{true};
+    std::mutex decoded_mutex;
+    std::vector<host::AudioPcmPacket> decoded;
     host::AudioPipeline pipeline({}, [&] {
         if (first.exchange(false)) {
             entered.set_value();
             resume_future.wait();
         }
+    }, [&](const host::AudioPcmPacket& packet) {
+        std::lock_guard lock(decoded_mutex);
+        decoded.push_back(packet);
     });
     struct ResumeWorker {
         std::promise<void>& promise;
         ~ResumeWorker() { promise.set_value(); }
-    } resume_worker{resume};
+    };
     const auto pcm = tone(pipeline.configuration());
     media::OpusAudio codec;
     const auto payload = codec.encode(pcm);
-    REQUIRE(pipeline.submit_pcm(pcm) == host::AudioSubmitResult::Accepted);
-    REQUIRE(entered_future.wait_for(3s) == std::future_status::ready);
-    for (std::size_t index = 0; index < host::max_queued_audio_packets; ++index) {
-        CHECK(pipeline.submit_pcm(pcm) == host::AudioSubmitResult::Accepted);
-        CHECK(pipeline.submit_encoded({.payload = payload}));
+    {
+        const ResumeWorker resume_worker{resume};
+        REQUIRE(pipeline.submit_pcm(pcm) == host::AudioSubmitResult::Accepted);
+        REQUIRE(entered_future.wait_for(3s) == std::future_status::ready);
+        REQUIRE(pipeline.receive_encoded());
+        for (std::size_t index = 0; index < host::max_queued_audio_packets; ++index) {
+            CHECK(pipeline.submit_pcm(pcm) == host::AudioSubmitResult::Accepted);
+        }
+        CHECK(pipeline.submit_pcm(pcm) == host::AudioSubmitResult::QueueFull);
+        for (std::uint64_t sequence = 0; sequence < host::max_queued_audio_packets + 2; ++sequence) {
+            CHECK(pipeline.submit_encoded({
+                .sequence = sequence,
+                .sample_timestamp = sequence * pipeline.configuration().frame_size(),
+                .discontinuity = sequence == 0,
+                .payload = payload,
+            }));
+        }
     }
-    CHECK(pipeline.submit_pcm(pcm) == host::AudioSubmitResult::QueueFull);
+    REQUIRE(wait_for([&] {
+        std::lock_guard lock(decoded_mutex);
+        return decoded.size() == host::max_queued_audio_packets;
+    }));
+    std::lock_guard lock(decoded_mutex);
+    for (std::size_t index = 0; index < decoded.size(); ++index) {
+        CHECK(decoded[index].sequence == index + 2);
+        CHECK(decoded[index].sample_timestamp == (index + 2) * pipeline.configuration().frame_size());
+        CHECK(decoded[index].discontinuity == (index == 0));
+        CHECK(decoded[index].samples.size() == pcm.size());
+        const auto polled = pipeline.receive_pcm();
+        REQUIRE(polled);
+        CHECK(polled->sequence == decoded[index].sequence);
+        CHECK(polled->discontinuity == decoded[index].discontinuity);
+    }
+    CHECK_FALSE(pipeline.receive_pcm());
+    CHECK(pipeline.running());
+    pipeline.stop();
     CHECK_FALSE(pipeline.submit_encoded({.payload = payload}));
 }
 

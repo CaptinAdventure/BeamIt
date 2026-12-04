@@ -61,6 +61,7 @@ public:
     ~AudioPipeline();
     void stop();
     [[nodiscard]] AudioSubmitResult submit_pcm(std::span<const float> samples, bool discontinuity = false);
+    // Incoming bursts drop stale packets; false means the codec has stopped.
     [[nodiscard]] bool submit_encoded(net::protocol::AudioPacket packet);
     [[nodiscard]] std::optional<net::protocol::AudioPacket> receive_encoded();
     [[nodiscard]] std::optional<AudioPcmPacket> receive_pcm();

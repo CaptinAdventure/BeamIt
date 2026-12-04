@@ -173,8 +173,10 @@ awaitable<void> AudioSocket::read_loop(std::shared_ptr<AudioSocket> self) {
                 break;
             }
             self->received_sequence_ = packet.sequence;
-            if (!self->tracks_.at(protocol::microphone_track_id).pipeline->submit_encoded(std::move(packet))) {
-                self->fail("overloaded", "Audio decode queue full or codec stopped");
+            const auto& pipeline = self->tracks_.at(protocol::microphone_track_id).pipeline;
+            if (!pipeline->submit_encoded(std::move(packet))) {
+                const auto error = pipeline->error();
+                self->fail("codec_failed", error.empty() ? "Audio decoder stopped" : error);
                 break;
             }
         }
