@@ -238,13 +238,23 @@ awaitable<void> exercise_audio(Server& server, unsigned short port) {
     CHECK(server.options.audio->connected());
     CHECK(server.options.audio->submit_pcm(failing_track, pcm) == AudioSubmitResult::NotConnected);
     audio->binary(true);
-    const auto incoming = net::protocol::encode_audio_packet(
-        {.discontinuity = true, .payload = client_codec.encode(pcm)}, configuration);
-    co_await audio->async_write(asio::buffer(incoming), use_awaitable);
+    constexpr std::uint64_t microphone_burst_packets = 16;
+    for (std::uint64_t sequence = 0; sequence < microphone_burst_packets; ++sequence) {
+        const auto incoming = net::protocol::encode_audio_packet(
+            {.sequence = sequence, .sample_timestamp = sequence * configuration.frame_size(),
+             .discontinuity = sequence == 0, .payload = client_codec.encode(pcm)}, configuration);
+        co_await audio->async_write(asio::buffer(incoming), use_awaitable);
+    }
     std::optional<AudioPcmPacket> decoded;
-    while (!(decoded = server.options.audio->receive_pcm())) co_await pause(server.io);
+    do {
+        REQUIRE(server.options.audio->connected());
+        decoded = server.options.audio->receive_pcm();
+        if (!decoded || decoded->sequence != microphone_burst_packets - 1) co_await pause(server.io);
+    } while (!decoded || decoded->sequence != microphone_burst_packets - 1);
     CHECK(decoded->samples.size() == pcm.size());
-    CHECK(decoded->sequence == 0);
+    CHECK(decoded->sequence == microphone_burst_packets - 1);
+    co_await send_json(*control, {{"type", "ping"}});
+    CHECK((co_await read_json(*control)).at("type") == "pong");
 
     // Removing capture tracks does not replace the microphone or the socket.
     co_await send_json(*control, {{"type", "stop_audio_track"}, {"audio_id", audio_id}, {"track_id", track_a}});
@@ -283,11 +293,13 @@ awaitable<void> exercise_audio(Server& server, unsigned short port) {
     CHECK(desktop_packet.track_id == desktop);
     CHECK(desktop_packet.sequence == 0);
     const auto next_microphone = net::protocol::encode_audio_packet(
-        {.sequence = 1, .sample_timestamp = configuration.frame_size(), .payload = client_codec.encode(pcm)},
+        {.sequence = microphone_burst_packets,
+         .sample_timestamp = microphone_burst_packets * configuration.frame_size(),
+         .payload = client_codec.encode(pcm)},
         configuration);
     co_await audio->async_write(asio::buffer(next_microphone), use_awaitable);
     while (!(decoded = server.options.audio->receive_pcm())) co_await pause(server.io);
-    CHECK(decoded->sequence == 1);
+    CHECK(decoded->sequence == microphone_burst_packets);
     co_await send_json(*control, {{"type", "stop_audio_track"}, {"audio_id", audio_id}, {"track_id", desktop}});
     CHECK((co_await read_json(*control)).at("type") == "audio_track_stopped");
     for (unsigned index = 0; index < protocol::max_audio_capture_tracks; ++index) {
@@ -301,7 +313,8 @@ awaitable<void> exercise_audio(Server& server, unsigned short port) {
 
     // A client cannot inject packets into a host capture track.
     const auto invalid = net::protocol::encode_audio_packet(
-        {.track_id = desktop, .sequence = 2, .sample_timestamp = configuration.frame_size() * 2,
+        {.track_id = desktop, .sequence = microphone_burst_packets + 1,
+         .sample_timestamp = configuration.frame_size() * (microphone_burst_packets + 1),
          .payload = client_codec.encode(pcm)}, configuration);
     co_await audio->async_write(asio::buffer(invalid), use_awaitable);
     auto stopped = co_await read_json(*control);

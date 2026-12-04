@@ -504,8 +504,14 @@ macOS capture callback supplies multiple packets or the sender resumes after
 a stall. At most three packets wait to send; overflow drops the oldest and
 marks the next retained packet discontinuous instead of sending a catch-up
 burst that can overload the host decoder. The host's `Audio PCM queue full`
-warnings indicate unconsumed microphone PCM (there is no device/Teams sink
-yet); they do not by themselves mean the audio socket failed.
+warnings indicate unconsumed PCM in the optional `AudioEndpoint::receive_pcm`
+polling queue; the WSS microphone callback already forwards PCM to the selected
+microphone output, so drops from that polling copy are not warned.
+Incoming microphone bursts also keep a three-packet host decode queue:
+overflow drops the oldest waiting packet and marks the next retained packet
+discontinuous, resetting decoder history instead of stopping audio with
+`overloaded`. This can cause a brief audio gap, but does not increase buffering.
+Invalid packets and codec failures still terminate audio explicitly.
 
 The test client links the Apple Silicon Homebrew libopus installation at `/opt/homebrew/opt/opus`; update the Xcode header/library search paths for a different Homebrew prefix or architecture. Standalone codec and framing checks:
 

@@ -1418,7 +1418,7 @@ Host -> client, on `/control`:
 Missing/invalid `audio_id` produces `invalid_request`; an unknown ID
 produces `not_found`. `audio_stopped` is also sent unsolicited when audio
 ends, with reason `token_expired`, `disconnected`, `invalid_packet`,
-`overloaded` or `codec_failed`. An explanatory `message` may be included.
+or `codec_failed`. An explanatory `message` may be included.
 The audio socket closes; video/control remain usable. Ending, revoking or
 superseding the signaling session also stops audio (`session_ended`);
 delivery of that notification during signaling teardown is not guaranteed.
@@ -1575,8 +1575,8 @@ history. Mono-coded Opus packets may decode to negotiated stereo PCM;
 coding during silence/mono content.
 
 The host accepts binary messages only, up to 1,307 bytes including header.
-Invalid headers, mismatched Opus duration, malformed payloads and overload
-end audio explicitly rather than guessing a format or buffering indefinitely.
+Invalid headers, mismatched Opus duration and malformed payloads
+end audio explicitly rather than guessing a format.
 No application JSON is sent on this socket.
 The client may send only on its offered microphone track. Packets addressed
 to host capture tracks or unknown IDs terminate audio with `invalid_packet`.
@@ -1594,10 +1594,15 @@ outgoing track queues. Each track's PCM/encoded queue and socket output
 queue is limited to three packets (30 ms at defaults);
 these are per-queue bounds, not a total latency guarantee or a prebuffering
 target. A full PCM submit queue returns `QueueFull`. Full encoded output,
-socket output and decoded PCM queues discard their oldest waiting packet,
-log the drop and mark the next retained packet discontinuous. An in-progress
-socket write retains its packet until completion. A full incoming decode
-queue stops audio with `overloaded`. No jitter buffer, concealment scheduler,
+socket output, decoded PCM and incoming decode queues discard their oldest
+waiting packet and mark the next retained packet discontinuous. Incoming
+decode drops reset decoder history on that next retained packet instead of
+ending audio; codec failures still end audio with `codec_failed`. Drops are
+logged, except when decoded PCM was already delivered to the microphone
+callback and only its optional polling copy is discarded. An in-progress
+socket write retains its packet until completion. These are host-local
+recovery rules; the signaling and audio envelope versions are unchanged.
+No jitter buffer, concealment scheduler,
 clock-drift correction, device conversion or A/V synchronization is implemented
 yet; those belong to the device/playback step. WSS retains TCP head-of-line
 blocking even though audio is isolated from video on a separate connection.
